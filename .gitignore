@@ -1,0 +1,49 @@
+# ── Secrets ──
+.env
+.env.*
+!.env.example
+
+# ── Python ──
+__pycache__/
+src/pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# ── Distribution / Packaging ──
+dist/
+build/
+*.egg-info/
+*.egg
+*.whl
+
+# ── Virtual Environments ──
+venv/
+.venv/
+env/
+
+# ── Linters / Type Checkers ──
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.pytype/
+
+# ── IDE / Editor ──
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# ── Bot Runtime Data ──
+data/*.csv
+data/*.json
+data/*.db
+logs/*.log
+logs/*.log.*
+bot_state.json
+
+# ── Jupyter ──
+.ipynb_checkpoints/

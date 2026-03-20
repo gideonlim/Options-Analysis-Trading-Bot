@@ -1,0 +1,149 @@
+# Options Trading Bot — Automated Market-Hours Execution
+#
+# Runs the bot during US market hours (9:35 AM - 3:30 PM ET, Mon-Fri).
+# Schedule: every hour on the hour during trading hours.
+#
+# The bot runs a single trading cycle each time:
+#   1. Scans 100 symbols for VRP signals
+#   2. Selects contracts for actionable signals
+#   3. Submits MLEG spread orders via Alpaca
+#   4. Manages existing positions (profit targets, stop losses, DTE)
+#   5. Logs performance metrics
+#
+# Required GitHub Secrets:
+#   ALPACA_API_KEY      — Alpaca paper/live API key
+#   ALPACA_SECRET_KEY   — Alpaca paper/live secret key
+#
+# Optional GitHub Secrets (override .env defaults):
+#   ALPACA_BASE_URL     — default: https://paper-api.alpaca.markets
+#   ACCOUNT_SIZE        — default: 25000
+#   DATA_FEED           — default: iex
+#   WATCHLIST           — default: 100-symbol list from config.py
+
+name: Options Trading Bot
+
+on:
+  schedule:
+    # Cron runs in UTC. US Eastern is UTC-5 (EST) or UTC-4 (EDT).
+    # Market hours: 9:30 AM - 4:00 PM ET
+    #
+    # We target 9:35 AM, 10:30 AM, 11:30 AM, 12:30 PM, 1:30 PM, 2:30 PM, 3:30 PM ET
+    # During EDT (Mar-Nov): ET = UTC-4, so 9:35 AM ET = 13:35 UTC
+    # During EST (Nov-Mar): ET = UTC-5, so 9:35 AM ET = 14:35 UTC
+    #
+    # To cover both DST transitions, we schedule at both offsets.
+    # The bot's own is_market_open() check will skip if market is actually closed.
+
+    # EDT schedule (mid-March to early November)
+    - cron: "35 13 * * 1-5"   # 9:35 AM EDT
+    - cron: "30 14 * * 1-5"   # 10:30 AM EDT
+    - cron: "30 15 * * 1-5"   # 11:30 AM EDT
+    - cron: "30 16 * * 1-5"   # 12:30 PM EDT
+    - cron: "30 17 * * 1-5"   # 1:30 PM EDT
+    - cron: "30 18 * * 1-5"   # 2:30 PM EDT
+    - cron: "30 19 * * 1-5"   # 3:30 PM EDT
+
+    # EST schedule (early November to mid-March)
+    - cron: "35 14 * * 1-5"   # 9:35 AM EST
+    - cron: "30 15 * * 1-5"   # 10:30 AM EST  (overlaps with EDT 11:30 — harmless, market check handles it)
+    - cron: "30 16 * * 1-5"   # 11:30 AM EST  (overlaps with EDT 12:30)
+    - cron: "30 17 * * 1-5"   # 12:30 PM EST  (overlaps with EDT 1:30)
+    - cron: "30 18 * * 1-5"   # 1:30 PM EST   (overlaps with EDT 2:30)
+    - cron: "30 19 * * 1-5"   # 2:30 PM EST   (overlaps with EDT 3:30)
+    - cron: "30 20 * * 1-5"   # 3:30 PM EST
+
+  # Allow manual trigger from the Actions tab
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run (simulate orders, don't submit to Alpaca)"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+
+env:
+  PYTHON_VERSION: "3.13"
+
+jobs:
+  trading-cycle:
+    name: Run Trading Cycle
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ env.PYTHON_VERSION }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e .
+
+      - name: Create .env from secrets
+        run: |
+          cat > .env << 'ENVEOF'
+          ALPACA_API_KEY=${{ secrets.ALPACA_API_KEY }}
+          ALPACA_SECRET_KEY=${{ secrets.ALPACA_SECRET_KEY }}
+          ALPACA_BASE_URL=${{ secrets.ALPACA_BASE_URL || 'https://paper-api.alpaca.markets' }}
+          ACCOUNT_SIZE=${{ secrets.ACCOUNT_SIZE || '25000' }}
+          MAX_POSITION_PCT=0.05
+          RISK_FREE_RATE=0.05
+          DEFINED_RISK_ONLY=true
+          DATA_FEED=${{ secrets.DATA_FEED || 'iex' }}
+          LOG_LEVEL=INFO
+          ENVEOF
+
+      - name: Check market hours
+        id: market_check
+        run: |
+          python -c "
+          from options_bot.execution_engine import ExecutionEngine
+          is_open = ExecutionEngine.is_market_open()
+          print(f'Market open: {is_open}')
+          # Set output for conditional step
+          with open('$GITHUB_OUTPUT', 'a') as f:
+              f.write(f'market_open={str(is_open).lower()}\n')
+          "
+
+      - name: Run trading cycle
+        if: steps.market_check.outputs.market_open == 'true' || github.event_name == 'workflow_dispatch'
+        run: |
+          # Determine if this is a live or dry run
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.dry_run }}" = "true" ]; then
+            echo "Running in DRY RUN mode (manual trigger)"
+            python -m options_bot.main --paper
+          else
+            echo "Running in LIVE mode (submitting orders to Alpaca)"
+            python -m options_bot.main --paper --live
+          fi
+
+      - name: Skip — market closed
+        if: steps.market_check.outputs.market_open != 'true' && github.event_name != 'workflow_dispatch'
+        run: echo "Market is closed — skipping trading cycle"
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trading-logs-${{ github.run_number }}
+          path: logs/
+          retention-days: 30
+          if-no-files-found: ignore
+
+      - name: Upload performance data
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: performance-data-${{ github.run_number }}
+          path: data/
+          retention-days: 90
+          if-no-files-found: ignore
