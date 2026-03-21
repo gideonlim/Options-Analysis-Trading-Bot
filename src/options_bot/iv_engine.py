@@ -34,7 +34,11 @@ try:
     from alpaca.data.requests import OptionSnapshotRequest
 
     _OPTION_DATA_AVAILABLE = True
-except ImportError:
+except (ImportError, Exception) as exc:  # noqa: BLE001
+    import traceback as _tb
+
+    _OPTION_IMPORT_ERROR = exc
+    _OPTION_IMPORT_TB = _tb.format_exc()
     _OPTION_DATA_AVAILABLE = False
     OptionHistoricalDataClient = None  # type: ignore[assignment,misc]
     OptionSnapshotRequest = None  # type: ignore[assignment,misc]

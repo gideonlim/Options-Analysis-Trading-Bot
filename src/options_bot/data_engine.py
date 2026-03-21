@@ -25,7 +25,11 @@ try:
     from alpaca.data.enums import DataFeed
 
     _ALPACA_AVAILABLE = True
-except ImportError:
+except (ImportError, Exception) as exc:  # noqa: BLE001
+    import traceback as _tb
+
+    _ALPACA_IMPORT_ERROR = exc
+    _ALPACA_IMPORT_TB = _tb.format_exc()
     _ALPACA_AVAILABLE = False
     StockHistoricalDataClient = None  # type: ignore[assignment,misc]
     StockBarsRequest = None  # type: ignore[assignment,misc]
@@ -66,9 +70,12 @@ class DataEngine:
         self._config = config
 
         if not _ALPACA_AVAILABLE:
+            logger.error(
+                "alpaca-py import failed:\n%s",
+                _ALPACA_IMPORT_TB,  # type: ignore[name-defined]
+            )
             raise ImportError(
-                "alpaca-py is not installed. "
-                "Install it with: pip install alpaca-py"
+                f"alpaca-py failed to import: {_ALPACA_IMPORT_ERROR!r}"  # type: ignore[name-defined]
             )
 
         self._trading_client = TradingClient(

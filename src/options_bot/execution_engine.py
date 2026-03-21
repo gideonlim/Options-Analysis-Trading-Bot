@@ -54,7 +54,12 @@ try:
     )
 
     _ALPACA_AVAILABLE = True
-except ImportError:
+except Exception as exc:  # noqa: BLE001
+    import traceback as _tb
+
+    _EXEC_IMPORT_ERROR = exc
+    _EXEC_IMPORT_TB = _tb.format_exc()
+    logger.error("alpaca-py import failed in execution_engine:\n%s", _tb.format_exc())
     _ALPACA_AVAILABLE = False
 
 
