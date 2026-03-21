@@ -90,7 +90,7 @@ jobs:
 
       - name: Create .env from secrets
         run: |
-          cat > .env << 'ENVEOF'
+          cat > .env <<EOF
           ALPACA_API_KEY=${{ secrets.ALPACA_API_KEY }}
           ALPACA_SECRET_KEY=${{ secrets.ALPACA_SECRET_KEY }}
           ALPACA_BASE_URL=${{ secrets.ALPACA_BASE_URL || 'https://paper-api.alpaca.markets' }}
@@ -100,22 +100,34 @@ jobs:
           DEFINED_RISK_ONLY=true
           DATA_FEED=${{ secrets.DATA_FEED || 'iex' }}
           LOG_LEVEL=INFO
-          ENVEOF
+          EOF
 
       - name: Check market hours
         id: market_check
         run: |
-          python -c "
-          from options_bot.execution_engine import ExecutionEngine
-          is_open = ExecutionEngine.is_market_open()
-          print(f'Market open: {is_open}')
-          # Set output for conditional step
-          with open('$GITHUB_OUTPUT', 'a') as f:
-              f.write(f'market_open={str(is_open).lower()}\n')
-          "
+          python << 'PYEOF'
+          from datetime import datetime
+          from zoneinfo import ZoneInfo
+          import os
+
+          et = ZoneInfo("America/New_York")
+          now = datetime.now(et)
+          weekday_ok = now.weekday() < 5
+          market_open = now.replace(hour=9, minute=30, second=0, microsecond=0)
+          market_close = now.replace(hour=16, minute=0, second=0, microsecond=0)
+          is_open = weekday_ok and market_open <= now <= market_close
+
+          print(f"Current time ET: {now.strftime('%Y-%m-%d %H:%M:%S %Z')}")
+          print(f"Market open: {is_open}")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"market_open={str(is_open).lower()}\n")
+          PYEOF
 
       - name: Run trading cycle
         if: steps.market_check.outputs.market_open == 'true' || github.event_name == 'workflow_dispatch'
+        env:
+          PYTHONPATH: src
         run: |
           # Determine if this is a live or dry run
           if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.dry_run }}" = "true" ]; then
