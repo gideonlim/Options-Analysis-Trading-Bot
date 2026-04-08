@@ -20,10 +20,14 @@ import logging
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import numpy as np
 
 logger = logging.getLogger(__name__)
+
+# Trading dates use Eastern Time (market timezone)
+_ET = ZoneInfo("America/New_York")
 
 
 # =====================================================================
@@ -178,7 +182,7 @@ class PerformanceTracker:
         trades_closed_today: int = 0,
     ) -> None:
         """Record daily equity snapshot."""
-        today = date.today().isoformat()
+        today = datetime.now(_ET).date().isoformat()
 
         # Compute daily P&L
         prev_equity = (

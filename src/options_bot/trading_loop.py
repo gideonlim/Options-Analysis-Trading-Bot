@@ -24,8 +24,10 @@ import signal
 import sys
 import time
 from dataclasses import asdict, dataclass
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import numpy as np
 
@@ -50,6 +52,7 @@ from options_bot.risk_manager import (
     RiskManager,
     SpreadPosition,
 )
+from options_bot.report_generator import ReportGenerator
 from options_bot.signal_engine import SignalEngine, Strategy, TradeSignal
 
 logger = logging.getLogger(__name__)
@@ -177,6 +180,7 @@ class TradingLoop:
         self._initialize()
         cycle_start = time.time()
         self._state.total_runs += 1
+        # Timestamps are UTC; trading dates use ET (see performance_tracker)
         self._state.last_run = datetime.now(timezone.utc).isoformat()
 
         summary = {
@@ -704,7 +708,7 @@ class TradingLoop:
                     )
                     result = self._execution.submit_spread(spread)
 
-                    if result.status in (OrderStatus.FILLED, OrderStatus.SUBMITTED):
+                    if result.status == OrderStatus.FILLED:
                         submitted += 1
                         self._state.trades_submitted += 1
 
@@ -766,7 +770,7 @@ class TradingLoop:
                         )
                         result = self._execution.submit_spread(condor)
 
-                        if result.status in (OrderStatus.FILLED, OrderStatus.SUBMITTED):
+                        if result.status == OrderStatus.FILLED:
                             submitted += 1
                             self._state.trades_submitted += 1
 
@@ -858,6 +862,90 @@ class TradingLoop:
             self._state.trades_closed,
             self._state.errors,
         )
+
+        # Write portfolio snapshot for dashboard
+        self._write_portfolio_snapshot(account_equity)
+
+        # Generate daily report (and weekly on Fridays)
+        try:
+            rg = ReportGenerator(self._config.data_dir)
+            rg.generate_and_save_daily()
+            et_now = datetime.now(ZoneInfo("America/New_York"))
+            if et_now.weekday() == 4:  # Friday
+                rg.generate_and_save_weekly()
+        except Exception:
+            logger.warning("Report generation failed", exc_info=True)
+
+    def _write_portfolio_snapshot(self, account_equity: float) -> None:
+        """Write current portfolio state to JSON for the dashboard."""
+        try:
+            pg = self._risk_manager.compute_portfolio_greeks()
+            ks = self._risk_manager.kill_state
+
+            snapshot = {
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "account_equity": account_equity,
+                "positions": [
+                    {
+                        "symbol": sym,
+                        "underlying": pos.underlying,
+                        "option_type": pos.option_type.value,
+                        "strike": pos.strike,
+                        "expiration": pos.expiration,
+                        "quantity": pos.quantity,
+                        "entry_price": pos.entry_price,
+                        "current_price": pos.current_price,
+                        "unrealized_pnl": pos.unrealized_pnl,
+                        "pnl_pct": pos.pnl_pct,
+                        "greeks": (
+                            asdict(pos.greeks) if pos.greeks else None
+                        ),
+                    }
+                    for sym, pos in self._risk_manager.positions.items()
+                ],
+                "spreads": [
+                    {
+                        "spread_id": sp.spread_id,
+                        "underlying": sp.underlying,
+                        "strategy": sp.strategy,
+                        "legs": sp.legs,
+                        "entry_credit": sp.entry_credit,
+                        "max_loss": sp.max_loss,
+                        "entry_time": sp.entry_time,
+                        "quantity": sp.quantity,
+                    }
+                    for sp in self._risk_manager.spread_positions.values()
+                ],
+                "portfolio_greeks": {
+                    "delta": pg.delta,
+                    "gamma": pg.gamma,
+                    "theta": pg.theta,
+                    "vega": pg.vega,
+                    "total_notional": pg.total_notional,
+                    "total_premium": pg.total_premium,
+                },
+                "kill_switch": {
+                    "is_killed": ks.is_killed,
+                    "kill_reason": ks.kill_reason,
+                    "kill_time": ks.kill_time,
+                    "daily_pnl": ks.daily_pnl,
+                    "weekly_pnl": ks.weekly_pnl,
+                    "peak_equity": ks.peak_equity,
+                },
+            }
+
+            # Atomic write
+            self._config.data_dir.mkdir(parents=True, exist_ok=True)
+            target = self._config.data_dir / "portfolio_snapshot.json"
+            fd, tmp_path = tempfile.mkstemp(
+                dir=self._config.data_dir, suffix=".tmp"
+            )
+            with open(fd, "w") as f:
+                json.dump(snapshot, f, indent=2, default=str)
+            Path(tmp_path).replace(target)
+
+        except Exception:
+            logger.warning("Portfolio snapshot write failed", exc_info=True)
 
     # ------------------------------------------------------------------
     # State Persistence

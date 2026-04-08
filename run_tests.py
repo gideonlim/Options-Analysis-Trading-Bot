@@ -1604,6 +1604,73 @@ def _():
 
 
 # ==================================================================
+print("\n--- REPORT GENERATOR ---")
+# ==================================================================
+import json
+import tempfile
+from options_bot.report_generator import ReportGenerator
+
+
+@test("ReportGenerator loads empty data gracefully")
+def _():
+    with tempfile.TemporaryDirectory() as td:
+        rg = ReportGenerator(Path(td))
+        assert rg._load_trades() == []
+        assert rg._load_metrics() == {}
+        assert rg._load_bot_state() == {}
+
+
+@test("ReportGenerator generates daily report")
+def _():
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        trades = [
+            {
+                "trade_id": "T0001", "underlying": "SPY",
+                "strategy": "put_credit_spread", "pnl": 150.0,
+                "pnl_pct": 0.50,
+                "exit_time": "2026-04-08T14:00:00+00:00",
+            }
+        ]
+        with open(td / "trade_journal.json", "w") as f:
+            json.dump(trades, f)
+        with open(td / "bot_state.json", "w") as f:
+            json.dump({"mode": "paper", "total_runs": 1, "errors": 0}, f)
+
+        rg = ReportGenerator(td)
+        report = rg.generate_daily_report(date(2026, 4, 8))
+        assert "Daily Performance Report" in report
+        assert "SPY" in report
+
+
+@test("ReportGenerator saves and lists reports")
+def _():
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        rg = ReportGenerator(td)
+        content = "# Test Report"
+        path = rg.save_report(content, "daily", date(2026, 4, 8))
+        assert path.exists()
+        assert rg.read_report(path) == content
+        reports = rg.list_reports()
+        assert len(reports) == 1
+
+
+@test("ReportGenerator generate_and_save_daily creates file")
+def _():
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        with open(td / "trade_journal.json", "w") as f:
+            json.dump([], f)
+        with open(td / "bot_state.json", "w") as f:
+            json.dump({}, f)
+        rg = ReportGenerator(td)
+        path = rg.generate_and_save_daily(date(2026, 4, 8))
+        assert path.exists()
+        assert "daily_2026-04-08.md" in path.name
+
+
+# ==================================================================
 # SUMMARY
 # ==================================================================
 print("\n" + "=" * 60)
