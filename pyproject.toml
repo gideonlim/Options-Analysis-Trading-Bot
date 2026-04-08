@@ -23,6 +23,12 @@ dev = [
     "ruff>=0.1.0",
     "mypy>=1.5.0",
 ]
+# Dashboard: pip install -e ".[dashboard]"
+# Launch:    streamlit run src/options_bot/dashboard.py
+dashboard = [
+    "streamlit>=1.30.0",
+    "plotly>=5.18.0",
+]
 
 [tool.black]
 line-length = 88
