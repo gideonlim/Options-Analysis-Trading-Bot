@@ -29,6 +29,7 @@ from pathlib import Path
 
 import numpy as np
 
+from options_bot.alt_data import AlternativeDataEngine
 from options_bot.config import AppConfig
 from options_bot.contract_selector import ContractSelector, ContractSelection
 from options_bot.data_engine import DataEngine
@@ -148,8 +149,11 @@ class TradingLoop:
 
         self._data_engine = DataEngine(self._config)
         self._iv_engine = IVEngine(self._config)
+        self._alt_data = AlternativeDataEngine(self._config, self._data_engine)
         self._pipeline = FeaturePipeline(self._data_engine, self._config)
-        self._signal_engine = SignalEngine(self._config, self._data_engine)
+        self._signal_engine = SignalEngine(
+            self._config, self._data_engine, self._alt_data
+        )
         self._ensemble = VolEnsemble(self._config, self._data_engine)
         self._risk_manager = RiskManager(self._config)
         self._execution = ExecutionEngine(

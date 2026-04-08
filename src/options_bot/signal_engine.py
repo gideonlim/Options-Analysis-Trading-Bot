@@ -21,6 +21,16 @@ from enum import Enum
 import numpy as np
 import pandas as pd
 
+from options_bot.alt_data import (
+    AlternativeDataEngine,
+    AltDataSnapshot,
+    score_earnings_event,
+    score_market_vrp,
+    score_put_call_ratio,
+    score_sector_strength,
+    score_vix_term_structure,
+    score_yield_curve,
+)
 from options_bot.config import AppConfig
 from options_bot.data_engine import DataEngine
 from options_bot.garch import GARCHResult, fit_garch, forecast_vol_annual
@@ -66,6 +76,16 @@ class TradeSignal:
     regime_score: float = 0.0
     term_structure_score: float = 0.0
 
+    # Alternative data scores — tier 1 (0-100 each)
+    vix_term_score: float = 0.0
+    put_call_score: float = 0.0
+    sector_strength_score: float = 0.0
+
+    # Alternative data scores — tier 2 (0-100 each)
+    earnings_score: float = 0.0
+    yield_curve_score: float = 0.0
+    market_vrp_score: float = 0.0
+
     # Composite score (0-100, weighted combination)
     composite_score: float = 0.0
 
@@ -77,6 +97,14 @@ class TradeSignal:
     iv_percentile_value: float = 0.0
     regime: Regime = Regime.BULL
     regime_confidence: float = 0.0
+
+    # Alternative data values
+    vix_vix3m_ratio: float = 1.0
+    put_call_ratio: float = 0.0
+    sector_rank: int = 0
+    earnings_event: bool = False
+    yield_curve_slope: float = 0.0
+    market_vrp_value: float = 0.0
 
     # Recommendation
     strategy: Strategy = Strategy.NO_TRADE
@@ -112,11 +140,23 @@ class SignalEngine:
         signals = signal_engine.generate_signals()
     """
 
-    # Scoring weights
-    VRP_WEIGHT = 0.35
-    IVR_WEIGHT = 0.30
-    REGIME_WEIGHT = 0.25
-    TERM_WEIGHT = 0.10
+    # Scoring weights — 10 components (sum to 1.00)
+    #
+    # Core signals (~55%) — per-symbol vol analysis
+    VRP_WEIGHT = 0.20          # Individual VRP (IV - GARCH RV)
+    IVR_WEIGHT = 0.17          # IV Rank
+    REGIME_WEIGHT = 0.13       # HMM regime detection
+    TERM_WEIGHT = 0.05         # Per-symbol IV term structure
+    #
+    # Market-wide signals (~30%) — rising tide lifts all boats
+    MARKET_VRP_WEIGHT = 0.13   # SPY IV vs RV (the "tide")
+    VIX_TERM_WEIGHT = 0.08     # VIX term structure shape
+    PUT_CALL_WEIGHT = 0.06     # Contrarian sentiment
+    YIELD_CURVE_WEIGHT = 0.04  # Macro regime from Treasuries
+    #
+    # Per-symbol modifiers (~15%) — tiebreakers & risk filters
+    EARNINGS_WEIGHT = 0.06     # Earnings event detection (inverse)
+    SECTOR_WEIGHT = 0.08       # Sector relative strength
 
     # Thresholds
     MIN_IVR_FOR_TRADE = 30.0   # IV Rank must be above this
@@ -127,12 +167,16 @@ class SignalEngine:
         self,
         config: AppConfig,
         data_engine: DataEngine,
+        alt_data_engine: AlternativeDataEngine | None = None,
     ) -> None:
         self._config = config
         self._data = data_engine
         self._iv_engine = IVEngine(config)
         self._regime_detector = RegimeDetector()
         self._garch_cache: dict[str, GARCHResult] = {}
+        self._alt_data = alt_data_engine or AlternativeDataEngine(
+            config, data_engine
+        )
 
     def generate_signals(
         self,
@@ -212,29 +256,47 @@ class SignalEngine:
         # 7. Regime detection
         regime_state = self._detect_regime(symbol, df)
 
-        # 8. Score each component
+        # 8. Score each component (original signals)
         vrp_score = self._score_vrp(vrp, garch_rv)
         ivr_score = self._score_iv_rank(ivr)
         regime_score = self._score_regime(regime_state)
         term_score = self._score_term_structure(chain, spot, r)
 
-        # 9. Composite score
+        # 9. Alternative data signals (tier 1 + tier 2)
+        alt_snapshot = self._alt_data.get_snapshot(symbol)
+        vix_term_score = score_vix_term_structure(alt_snapshot.vix_term)
+        pc_score = score_put_call_ratio(alt_snapshot.put_call)
+        sector_score = score_sector_strength(alt_snapshot.sector)
+        earn_score = score_earnings_event(alt_snapshot.earnings)
+        yc_score = score_yield_curve(alt_snapshot.yield_curve)
+        mvrp_score = score_market_vrp(alt_snapshot.market_vrp)
+
+        # 10. Composite score (10 weighted components)
         composite = (
             self.VRP_WEIGHT * vrp_score
             + self.IVR_WEIGHT * ivr_score
             + self.REGIME_WEIGHT * regime_score
             + self.TERM_WEIGHT * term_score
+            + self.EARNINGS_WEIGHT * earn_score
+            + self.MARKET_VRP_WEIGHT * mvrp_score
+            + self.VIX_TERM_WEIGHT * vix_term_score
+            + self.PUT_CALL_WEIGHT * pc_score
+            + self.YIELD_CURVE_WEIGHT * yc_score
+            + self.SECTOR_WEIGHT * sector_score
         )
 
-        # 10. Strategy recommendation
+        # 11. Strategy recommendation
         strategy, target_delta, target_dte = self._recommend_strategy(
             composite, vrp, ivr, regime_state
         )
 
-        # 11. Position sizing
+        # 12. Position sizing (earnings event scales down further)
         position_pct = self._position_size(
             composite, regime_state, self._config.trading.max_position_pct
         )
+        if alt_snapshot.earnings.is_event_detected:
+            # Scale down position size when earnings are imminent
+            position_pct *= 0.3
 
         signal = TradeSignal(
             symbol=symbol,
@@ -243,6 +305,12 @@ class SignalEngine:
             iv_rank_score=ivr_score,
             regime_score=regime_score,
             term_structure_score=term_score,
+            vix_term_score=vix_term_score,
+            put_call_score=pc_score,
+            sector_strength_score=sector_score,
+            earnings_score=earn_score,
+            yield_curve_score=yc_score,
+            market_vrp_score=mvrp_score,
             composite_score=composite,
             atm_iv=atm_iv,
             garch_forecast_rv=garch_rv,
@@ -251,6 +319,12 @@ class SignalEngine:
             iv_percentile_value=ivp,
             regime=regime_state.regime,
             regime_confidence=regime_state.confidence,
+            vix_vix3m_ratio=alt_snapshot.vix_term.ratio_vix_vix3m,
+            put_call_ratio=alt_snapshot.put_call.equity_pc_ratio,
+            sector_rank=alt_snapshot.sector.rank,
+            earnings_event=alt_snapshot.earnings.is_event_detected,
+            yield_curve_slope=alt_snapshot.yield_curve.slope_tlt_shy,
+            market_vrp_value=alt_snapshot.market_vrp.market_vrp,
             strategy=strategy,
             target_delta=target_delta,
             target_dte=target_dte,
@@ -259,16 +333,18 @@ class SignalEngine:
 
         logger.info(
             "%s signal: composite=%.0f (%s), IV=%.1f%%, "
-            "GARCH_RV=%.1f%%, VRP=%.1f%%, IVR=%.0f, "
-            "regime=%s, strategy=%s",
+            "VRP=%.1f%%, IVR=%.0f, regime=%s, "
+            "mktVRP=%.1f%%, earn=%s, YC=%s, strategy=%s",
             symbol,
             composite,
             signal.signal_strength,
             atm_iv * 100,
-            garch_rv * 100,
             vrp * 100,
             ivr,
             regime_state.regime.value,
+            alt_snapshot.market_vrp.market_vrp * 100,
+            alt_snapshot.earnings.event_risk_label,
+            alt_snapshot.yield_curve.macro_regime,
             strategy.value,
         )
 
